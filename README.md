@@ -34,7 +34,11 @@ otes`.
    - **Group:** Claude Haiku. One turn over the notes, clips named by number, so the groups come from the content. If
      the answer misses clips, Sonnet fixes it. Rename any group, or **Group again**.
    - Measured on 13 clips: **34 s instead of 83 s**, and **about 3.9k input tokens instead of 31k**.
-2. **Inspiration**: give one reel or many you'd like to copy.
+2. **Inspiration**: give one reel or many you'd like to copy, **or just a song**.
+   - A song needs no Claude. The app finds the tempo and every beat, picks the best-sounding part, and cuts on the
+     beat. You choose the length (10-60 s), how often it cuts (auto, every 1, 2 or 4 beats) and, if you like, where
+     it starts. Each shot is labelled with the music's energy, so Claude puts calm shots on calm parts and the best
+     shot where the beat drops.
    - Use file pickers, a whole folder, pasted paths, or drag them onto the page.
    - For each one, the app takes the song and finds the cuts. Claude reads every on-screen word with its timing and
      position, and notes what each shot shows.

@@ -21,6 +21,7 @@ JOB = {'id': None, 'kind': None, 'state': 'idle', 'log': [], 'msg': '', 'started
 TOOLSETS = {}                                 # token -> {name: (schema, fn)}
 LOCK = threading.Lock()
 VIDEO = ('.mp4', '.mov', '.m4v')
+SONG = ('.mp3', '.m4a', '.wav', '.aac', '.flac', '.ogg', '.opus', '.aif', '.aiff')
 
 
 def bind(mod):
@@ -645,18 +646,20 @@ def job_regroup():
 
 # ------------------------------------------------------------------------------------------------ step 2: inspiration reels
 def gather_videos(paths):
+    """Reels (videos) and songs (audio files) in these files and folders."""
     out = []
     for p in paths:
         p = os.path.normpath(str(p).strip().strip('"'))
         if os.path.isdir(p):
-            out += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.lower().endswith(VIDEO)]
-        elif os.path.isfile(p) and p.lower().endswith(VIDEO):
+            out += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.lower().endswith(VIDEO + SONG)]
+        elif os.path.isfile(p) and p.lower().endswith(VIDEO + SONG):
             out.append(p)
     return out
 
 
-def add_inspirations(paths):
+def add_inspirations(paths, song=None):
     vids = gather_videos(paths)
+    song = song or {}
     have = {os.path.normcase(i['path']) for i in STATE['insp']}
     added = []
     for v in vids:
@@ -666,7 +669,13 @@ def add_inspirations(paths):
         key = 'insp-' + base.lower()
         while key in S.TEMPLATES or any(i['key'] == key for i in STATE['insp']):
             key += '-2'
-        STATE['insp'].append({'path': v, 'key': key, 'title': os.path.splitext(os.path.basename(v))[0][:50], 'state': 'new', 'msg': ''})
+        item = {'path': v, 'key': key, 'title': os.path.splitext(os.path.basename(v))[0][:50], 'state': 'new', 'msg': '',
+                'kind': 'song' if v.lower().endswith(SONG) else 'reel'}
+        if item['kind'] == 'song':
+            item['key'] = key.replace('insp-', 'song-', 1)
+            item['song'] = {'length': max(5.0, min(90.0, float(song.get('length') or 15))),
+                            'pace': song.get('pace') if song.get('pace') in ('auto', '1', '2', '4') else 'auto'}
+        STATE['insp'].append(item)
         added.append(v)
     save_state()
     return added
@@ -681,7 +690,34 @@ exactly: same song, same cuts, same words. The cuts and the sound are already ta
 Then call save_template once."""
 
 
+def make_song_template(ins):
+    """A song: the app finds the beat and the best part and cuts on the beat. No Claude needed, instant."""
+    v, key, o = ins['path'], ins['key'], ins.get('song') or {}
+    for ext in ('.json', '.m4a', '.mp4'):
+        p_ = os.path.join(S.HERE, 'templates', key + ext)
+        if os.path.exists(p_):
+            os.remove(p_)
+    say(f"Song {os.path.basename(v)}: finding the beat and the best {o.get('length', 15):g} seconds")
+    cmd = [sys.executable, os.path.join(S.HERE, 'tools', 'song_template.py'), v, '--key', key, '--title', ins['title'],
+           '--length', str(o.get('length', 15)), '--pace', str(o.get('pace', 'auto'))]
+    if o.get('start') is not None:
+        cmd += ['--start', str(o['start'])]
+    r = subprocess.run(cmd, capture_output=True, text=True, encoding='utf-8', errors='replace', cwd=S.HERE,
+                       env={**os.environ, 'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1'})
+    if r.returncode != 0:
+        last = [l for l in (r.stderr or r.stdout).strip().splitlines() if l.strip()]
+        raise RuntimeError(last[-1][:200] if last else 'could not read the song')
+    S.load_templates()
+    T = json.load(open(os.path.join(S.HERE, 'templates', key + '.json'), encoding='utf-8'))
+    si = T.get('song_info') or {}
+    ins.update(state='ready', msg=f"{si.get('bpm', 0):.0f} BPM · from {si.get('start', 0):.0f}s · {len(T['cuts']) + 1} shots")
+    save_state()
+    say(f"{ins['title']}: {ins['msg']}")
+
+
 def make_template(ins):
+    if ins.get('kind') == 'song':
+        return make_song_template(ins)
     v, key = ins['path'], ins['key']
     say(f"Template from {os.path.basename(v)}: finding the cuts and taking the sound")
     r = subprocess.run([sys.executable, os.path.join(S.HERE, 'tools', 'make_template.py'), v, '--key', key, '--title', ins['title']],
@@ -779,6 +815,8 @@ keeps the song, every cut and the words; you choose which clip fills each shot, 
 - Open with the strongest hook. Build a little story across the reel. Avoid using a clip twice unless needed.
 - Calm, simple shots under words so they stay readable. Best shots (quality 4-5) on the big beats.
 - Choose "start" (seconds into the clip) so the best moment plays in the shot.
+- When the template is a song (shots say "music: ... energy"), match the music: calm, wide or slow shots on low
+  energy, motion and people on high energy, your very best shot where the beat drops.
 Call build_reel once with one pick per shot, in order. Then say in two sentences what you made."""
 
 
@@ -949,14 +987,14 @@ def pick(kind):
         if kind == 'folder':
             scr = 'POSIX path of (choose folder with prompt "Choose a folder")'
         else:
-            scr = ('set fs to choose file with prompt "Choose reels" of type {"public.movie", "mp4", "mov", "m4v"} with multiple selections allowed\n'
+            scr = ('set fs to choose file with prompt "Choose reels or songs" of type {"public.movie", "public.audio", "mp4", "mov", "m4v", "mp3", "m4a", "wav", "aac", "flac"} with multiple selections allowed\n'
                    'set out to ""\nrepeat with f in fs\nset out to out & POSIX path of f & linefeed\nend repeat\nreturn out')
         r = subprocess.run(['osascript', '-e', 'tell application "System Events" to activate', '-e', scr],
                            capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         return [os.path.normpath(x.strip()) for x in r.stdout.splitlines() if x.strip()]        # cancelled: empty
     code = ('import tkinter as t, tkinter.filedialog as f, json, sys\nr=t.Tk(); r.withdraw(); r.attributes("-topmost", True)\n' +
             ('p=f.askdirectory(title="Choose a folder")\nprint(json.dumps([p] if p else []))' if kind == 'folder' else
-             'p=f.askopenfilenames(title="Choose reels", filetypes=[("Videos","*.mp4 *.mov *.m4v")])\nprint(json.dumps(list(p)))'))
+             'p=f.askopenfilenames(title="Choose reels", filetypes=[("Reels and songs","*.mp4 *.mov *.m4v *.mp3 *.m4a *.wav *.aac *.flac *.ogg"),("Videos","*.mp4 *.mov *.m4v"),("Songs","*.mp3 *.m4a *.wav *.aac *.flac *.ogg")])\nprint(json.dumps(list(p)))'))
     try:
         r = subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=600)
         return [os.path.normpath(x) for x in json.loads(r.stdout.strip() or '[]')]
@@ -1001,13 +1039,28 @@ def handle(path, data, query):
         apply_groups_now()
         return {'ok': True}
     if path == '/api/flow/insp/add':
-        added = add_inspirations(data.get('paths') or [])
+        added = add_inspirations(data.get('paths') or [], data.get('song'))
         if not added:
-            return {'ok': False, 'msg': 'No new videos found there (.mp4, .mov, .m4v).'}
+            return {'ok': False, 'msg': 'No new reels or songs found there (videos: .mp4 .mov .m4v; songs: .mp3 .m4a .wav .aac .flac).'}
         start_job('templates', job_templates)
         return {'ok': True, 'added': len(added)}
     if path == '/api/flow/insp/remove':
         STATE['insp'] = [i for i in STATE['insp'] if i['key'] != data.get('key')]; save_state()
+        return {'ok': True}
+    if path == '/api/flow/insp/song':             # change a song's length, pace or start, then cut it again
+        it = next((i for i in STATE['insp'] if i['key'] == data.get('key') and i.get('kind') == 'song'), None)
+        if not it:
+            raise ValueError('No such song.')
+        o = it.setdefault('song', {})
+        if data.get('length'):
+            o['length'] = max(5.0, min(90.0, float(data['length'])))
+        if data.get('pace') in ('auto', '1', '2', '4'):
+            o['pace'] = data['pace']
+        if 'start' in data:
+            o['start'] = None if data['start'] in (None, '') else max(0.0, float(data['start']))
+        it['state'] = 'new'
+        save_state()
+        start_job('templates', job_templates)
         return {'ok': True}
     if path == '/api/flow/insp/retry':
         start_job('templates', job_templates)

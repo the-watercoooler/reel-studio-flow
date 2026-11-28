@@ -2459,11 +2459,18 @@ function flGate() {
 }
 function flInsp() {
   const s = FL.st, tag = i => i.state === 'ready' ? '<span class="ftag ok">ready</span>' : i.state === 'error' ? '<span class="ftag bad">problem</span>' :
-    flBusy() && s.job.kind === 'templates' ? '<span class="ftag run">reading…</span>' : '<span class="ftag">waiting</span>';
-  return `<p class="hint" style="margin-top:0">One reel or many you'd like to copy. Claude takes each one's song, cuts and words, and notes what every shot shows. Optional.</p>
-    <div class="fdrop" id="flDrop">Drop reel videos here<div class="row" style="justify-content:center;margin-top:8px"><button id="flFiles">Files…</button><button id="flFolder">A folder…</button></div></div>
+    flBusy() && s.job.kind === 'templates' ? `<span class="ftag run">${i.kind === 'song' ? 'finding the beat…' : 'reading…'}</span>` : '<span class="ftag">waiting</span>';
+  const so = FL.songOpts || (FL.songOpts = {length: 15, pace: 'auto'});
+  return `<p class="hint" style="margin-top:0"><b>Reels</b> you'd like to copy (Claude takes the song, cuts and words) or just a <b>song</b> (the app finds the beat and cuts on it). One or many. Optional.</p>
+    <div class="fdrop" id="flDrop">Drop reels or songs here<div class="row" style="justify-content:center;margin-top:8px"><button id="flFiles">Files…</button><button id="flFolder">A folder…</button></div></div>
+    <div class="row" style="margin-top:8px;gap:6px"><span class="meta">Songs:</span>
+      <select id="flLen">${[10, 15, 20, 30, 45, 60].map(v => `<option value="${v}" ${so.length == v ? 'selected' : ''}>${v} s</option>`).join('')}</select>
+      <select id="flPace">${[['auto', 'cut: auto'], ['1', 'every beat'], ['2', 'every 2 beats'], ['4', 'every 4 beats']].map(([v, t]) => `<option value="${v}" ${so.pace === v ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
     <textarea id="flPaths" placeholder="…or paste paths, one per line" style="margin-top:8px"></textarea><div class="row" style="margin-top:6px"><button id="flAdd">Add</button></div>
-    ${s.insp.length ? `<div class="ftree" style="margin-top:10px">${s.insp.map(i => `<div><span style="min-width:0;overflow:hidden;text-overflow:ellipsis" title="${esc(i.path)}"><b>${esc(i.title)}</b>${i.msg ? ` <span class="meta">${esc(i.msg)}</span>` : ''}</span>${tag(i)}<button class="linkbtn" data-rm="${esc(i.key)}">✕</button></div>`).join('')}</div>
+    ${s.insp.length ? `<div class="ftree" style="margin-top:10px">${s.insp.map(i => `<div style="flex-wrap:wrap"><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;flex:1" title="${esc(i.path)}">${i.kind === 'song' ? '🎵' : '🎬'} <b>${esc(i.title)}</b>${i.msg ? ` <span class="meta">${esc(i.msg)}</span>` : ''}</span>${tag(i)}<button class="linkbtn" data-rm="${esc(i.key)}">✕</button>
+        ${i.kind === 'song' && i.state === 'ready' ? `<span class="row" style="width:100%;gap:5px;margin-top:3px"><select data-slen="${esc(i.key)}">${[10, 15, 20, 30, 45, 60].map(v => `<option value="${v}" ${(i.song || {}).length == v ? 'selected' : ''}>${v} s</option>`).join('')}</select>
+          <select data-space="${esc(i.key)}">${[['auto', 'auto'], ['1', '1 beat'], ['2', '2 beats'], ['4', '4 beats']].map(([v, t]) => `<option value="${v}" ${(i.song || {}).pace === v ? 'selected' : ''}>${t}</option>`).join('')}</select>
+          <input type="text" data-sstart="${esc(i.key)}" placeholder="start s (auto)" value="${(i.song || {}).start ?? ''}" style="width:96px"><button class="linkbtn" data-sgo="${esc(i.key)}">Re-cut</button></span>` : ''}</div>`).join('')}</div>
       ${s.insp.some(i => i.state === 'error') ? '<button id="flRetryI" style="margin-top:6px">Try the problem ones again</button>' : ''}` : ''}
     <div class="row" style="margin-top:10px"><button class="primary" id="flNext2">Next: create</button></div>`;
 }
@@ -2485,7 +2492,7 @@ function flRender(force) {
   const body = $('#stepsBody'), y = body.scrollTop;
   body.innerHTML =
     flStep(1, 'Your footage', s.folder ? (s.plan ? `${s.plan.folders.length} groups · ${s.count} clips` : 'reading…') : 'pick a folder', !!s.plan, flFootage) +
-    flStep(2, 'Inspiration reels', s.insp.length ? `${s.insp.filter(i => i.state === 'ready').length} of ${s.insp.length} ready` : 'optional', s.insp.some(i => i.state === 'ready'), flInsp) +
+    flStep(2, 'Reels or songs to copy', s.insp.length ? `${s.insp.filter(i => i.state === 'ready').length} of ${s.insp.length} ready` : 'optional', s.insp.some(i => i.state === 'ready'), flInsp) +
     flStep(3, 'Create the reel', s.reels.length ? `${s.reels.length} made · it opens here` : 'Claude builds it', s.reels.length > 0, flCreate);
   body.scrollTop = y;
   flWire(); flFeed();
@@ -2513,7 +2520,12 @@ function flWire() {
   on('flSaveNames', async () => { try { await flApi('/api/flow/plan', {plan: FL.planEdit}); FL.planEdit = null; if (S.p) { await refreshLibrary(); buildColSel(); renderLib(); } flPoll(); toast('Group names saved'); } catch (e) { flErr(e); } });
   on('flAgain', () => { FL.planEdit = null; flApi('/api/flow/redo-plan').then(flPoll).catch(flErr); });
   on('flOther', () => { if (confirm('Start again with another folder? This one stays as it is.')) flApi('/api/flow/reset').then(() => { FL.open = 1; flPoll(); }); });
-  const addPaths = async paths => { if (!paths.length) return; try { const r = await flApi('/api/flow/insp/add', {paths}); if (!r.ok) toast(esc(r.msg)); flPoll(); } catch (e) { flErr(e); } };
+  const addPaths = async paths => { if (!paths.length) return; try { const r = await flApi('/api/flow/insp/add', {paths, song: FL.songOpts}); if (!r.ok) toast(esc(r.msg)); flPoll(); } catch (e) { flErr(e); } };
+  if ($('#flLen')) $('#flLen').onchange = e => FL.songOpts.length = +e.target.value;
+  if ($('#flPace')) $('#flPace').onchange = e => FL.songOpts.pace = e.target.value;
+  document.querySelectorAll('#stepsBody [data-sgo]').forEach(b => b.onclick = () => {
+    const k = b.dataset.sgo, q = sel => document.querySelector(`#stepsBody [${sel}="${k}"]`);
+    flApi('/api/flow/insp/song', {key: k, length: +q('data-slen').value, pace: q('data-space').value, start: q('data-sstart').value.trim()}).then(flPoll).catch(flErr); });
   on('flFiles', async () => addPaths((await flApi('/api/flow/pick', {kind: 'files'})).paths));
   on('flFolder', async () => addPaths((await flApi('/api/flow/pick', {kind: 'folder'})).paths));
   on('flAdd', () => addPaths($('#flPaths').value.split('\n').map(x => x.trim()).filter(Boolean)));
@@ -2523,7 +2535,7 @@ function flWire() {
     d.ondragleave = () => d.classList.remove('hot');
     d.ondrop = async e => {
       e.preventDefault(); d.classList.remove('hot');
-      const files = [...e.dataTransfer.files].filter(f => /\.(mp4|mov|m4v)$/i.test(f.name)); if (!files.length) return;
+      const files = [...e.dataTransfer.files].filter(f => /\.(mp4|mov|m4v|mp3|m4a|wav|aac|flac|ogg|opus|aiff?)$/i.test(f.name)); if (!files.length) return;
       d.innerHTML = `<span class="fspin"></span> Copying ${files.length} in…`; const paths = [];
       for (const f of files) { const r = await fetch('/api/flow/upload?name=' + encodeURIComponent(f.name), {method: 'POST', headers: {'Content-Type': 'application/octet-stream'}, body: f}); const j = await r.json(); if (j.path) paths.push(j.path); }
       addPaths(paths);

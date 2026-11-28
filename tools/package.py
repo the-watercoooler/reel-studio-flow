@@ -17,7 +17,7 @@ FILES = ['studio.py', 'studio.html', 'flow.py', 'fontfind.py', 'carousel.html', 
          'requirements.txt', 'README.md', '.gitattributes', 'fonts/InstrumentSerif-Regular.ttf', 'fonts/InstrumentSerif-Italic.ttf', 'fonts/OFL.txt',
          'setup/setup-windows.ps1', 'setup/setup-mac.sh', 'setup/reel-studio.ico', 'setup/reel-studio-256.png',
          'tools/contact_sheets.py', 'tools/make_template.py', 'tools/make_reel.py', 'tools/reel_mcp.py', 'tools/flow_mcp.py',
-         'tools/sort_footage.py', 'tools/package.py']
+         'tools/sort_footage.py', 'tools/song_template.py', 'tools/package.py']
 WIN = ['Start Reel Studio Flow.bat', 'Set up Reel Studio Flow.bat']
 MAC = ['Start Reel Studio Flow.command', 'Set up Reel Studio Flow.command']
 EXEC = ('.command', '.sh')
