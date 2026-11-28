@@ -98,7 +98,7 @@ def stop_job():
 
 
 # ------------------------------------------------------------------------------------------------ Claude Code runner
-def run_claude(prompt, system, tools, label='Claude', model=None):
+def run_claude(prompt, system, tools, label='Claude', model=None, effort=None):
     """Run Claude Code once with only `tools` ({name: (description, input schema, fn(args) -> content list)})."""
     cli = S.find_claude()
     if not cli:
@@ -113,6 +113,8 @@ def run_claude(prompt, system, tools, label='Claude', model=None):
            '--allowedTools', 'mcp__flow', '--setting-sources', '', '--system-prompt', system]
     if model:
         cmd += ['--model', model]
+    if effort:
+        cmd += ['--effort', effort]
     t0 = time.time()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, stdin=subprocess.DEVNULL, cwd=S.CHAT_DIR,
                             env=S.claude_env(), text=True, encoding='utf-8', errors='replace')
@@ -195,7 +197,8 @@ def img(im, q=80):
 #   2. describe: one Claude turn per batch, the pictures in the message itself, short one-line answers (Haiku)
 #   3. group: one Claude turn over the notes, clips named by number (Sonnet)
 # Nothing in the footage folder is moved or written: the groups live in the app (its library), the notes in cache\notes.
-MODELS = {'describe': 'haiku', 'group': 'haiku', 'group_fix': 'sonnet', 'template': 'sonnet', 'build': 'sonnet'}   # cheapest first
+MODELS = {'describe': 'haiku', 'group': 'haiku', 'group_fix': 'sonnet', 'template': 'claude-opus-5-5', 'build': 'claude-opus-5-5'}
+EFFORT = {'template': 'medium', 'build': 'medium'}   # reading a reel and building one: Opus 5.5, medium effort
 TILE = 128                                    # frame size shown to Claude (long side, pixels)
 SHEET_TILES = 24                              # frames per contact sheet
 BATCH_SHEETS = 3                              # sheets per Claude turn
@@ -787,7 +790,7 @@ def make_template(ins):
     }
     shots = '\n'.join(f'shot {i + 1}: {b[i] / S.FPS:.2f}-{b[i + 1] / S.FPS:.2f}s' for i in range(len(b) - 1))
     run_claude(f'The reel is {T["total"] / S.FPS:.2f}s long, cut into these shots:\n{shots}\n\nLook at shot_sheet, check words with '
-               f'frames_at where needed, then save_template.', TEMPLATE_SYSTEM, tools, label=f'Template {key}', model=MODELS['template'])
+               f'frames_at where needed, then save_template.', TEMPLATE_SYSTEM, tools, label=f'Template {key}', model=MODELS['template'], effort=EFFORT['template'])
     S.load_templates()
     ins.update(state='ready', title=json.load(open(tp, encoding='utf-8')).get('title', ins['title']), msg=f'{len(b) - 1} shots')
     save_state()
@@ -929,7 +932,7 @@ def build_reel(tkey, brief, folders):
     }
     prompt = (f'Make a reel on the template "{T["title"]}" from the person\'s footage.' + (f'\nTheir wishes: {brief}' if brief else '') +
               '\nStart with template and clips, look where needed, then build_reel.')
-    words = run_claude(prompt, BUILD_SYSTEM, tools, label=f'Build {tkey}', model=MODELS['build'])
+    words = run_claude(prompt, BUILD_SYSTEM, tools, label=f'Build {tkey}', model=MODELS['build'], effort=EFFORT['build'])
     if 'p' not in made:
         raise RuntimeError('Claude did not finish the reel. Try again.')
     p = made['p']

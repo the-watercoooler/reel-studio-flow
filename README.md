@@ -42,9 +42,10 @@ otes`.
    - Use file pickers, a whole folder, pasted paths, or drag them onto the page.
    - For each one, the app takes the song and finds the cuts. Claude reads every on-screen word with its timing and
      position, and notes what each shot shows.
+   - Reading a reel uses Claude Opus 5.5 at medium effort.
 3. **Create**: choose which inspirations and which folders to use, and add a note if you like ("focus on the beach
    day"). Claude picks a clip and a moment for every shot and saves the reel. With no inspiration, it cuts to the
-   built-in 15-second beat.
+   built-in 15-second beat. Creating uses Claude Opus 5.5 at medium effort.
 4. **Edit & export**: the reel opens in the middle of the same screen.
    - Swap shots, change words and colour, and use the ✦ Chat for edits.
    - Export for Instagram.

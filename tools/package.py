@@ -73,8 +73,8 @@ PLIST = """<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleName</key><string>Reel Studio Flow</string>
   <key>CFBundleDisplayName</key><string>Reel Studio Flow</string>
   <key>CFBundleIdentifier</key><string>local.reelstudio.flow</string>
-  <key>CFBundleVersion</key><string>1.0</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1.2</string>
+  <key>CFBundleShortVersionString</key><string>1.2</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleExecutable</key><string>Reel Studio Flow</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
