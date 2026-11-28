@@ -1,0 +1,44 @@
+# ---------------------------------------------------------------------------------------------
+# Everything below is personal and stays on your PC. Only the app itself is shared.
+# (Your footage is never inside this folder: the app only reads the folders you pick.)
+# ---------------------------------------------------------------------------------------------
+
+# where you are in the Steps: your folder, Claude's notes on your clips, the groups, your reels
+flow_state.json
+# your footage folders, clip index and reels
+collections.json
+library.json
+projects/
+exports/
+Carousels/
+# reels you gave as inspiration (their songs, words and videos), and ones you dragged in
+templates/
+audio/
+insp/
+uploads/
+# previews, thumbnails, frames, notes, renders: rebuilt automatically
+cache/
+# the activity log of everything you and Claude did
+logs/
+
+# fonts: only the bundled free ones are shared
+fonts/*
+!fonts/InstrumentSerif-Regular.ttf
+!fonts/InstrumentSerif-Italic.ttf
+!fonts/OFL.txt
+
+# the private Python environment made by the set-up script
+.venv/
+
+# the downloads are attached to GitHub Releases, not kept in the code
+*.zip
+
+# Python / editor noise
+__pycache__/
+*.pyc
+*.part
+*.tmp
+.claude/settings.local.json
+Thumbs.db
+desktop.ini
+.DS_Store
