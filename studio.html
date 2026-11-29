@@ -54,6 +54,8 @@ aside{background:var(--panel);display:flex;flex-direction:column;min-height:0}
 #adjPane h4:first-child{margin-top:4px}
 .adj{display:grid;grid-template-columns:118px 1fr 46px;gap:10px;align-items:center;margin:4px 0}
 .adj .lbl{cursor:default}
+.laycell{border:1px solid var(--line);border-radius:8px;padding:7px 9px;margin-top:7px;cursor:pointer}
+.laycell.on{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 .adj .v{font-variant-numeric:tabular-nums;color:var(--muted);font-size:12px;text-align:right}
 .adj input.hue{-webkit-appearance:none;appearance:none;height:10px;border-radius:5px;background:linear-gradient(90deg,#f00,#ff0,#0f0,#0ff,#00f,#f0f,#f00)}
 .adj input.hue::-webkit-slider-thumb{-webkit-appearance:none;width:16px;height:16px;border-radius:50%;background:#fff;border:2px solid #000}
@@ -515,6 +517,147 @@ function syncVideos() {
   }
   for (let k = n; k < vids.length; k++) if (vids[k]) vids[k].el.removeAttribute('src');
   vids.length = n;
+  syncCellVideos();
+}
+
+// ---------- several clips in one frame (same maths as lay_cells() / cell_shot() in studio.py)
+const LAYS = [['', 'Single'], ['rows:2', '2 rows'], ['rows:3', '3 rows'], ['rows:4', '4 rows'], ['rows:5', '5 rows'],
+  ['cols:2', '2 side by side'], ['cols:3', '3 side by side'], ['grid:4', '2×2 grid']];
+let cvids = [], LAYC = null;                    // cvids[k] = the extra clips' players for shot k
+function layCells(lay, w, h) {
+  const ev = v => Math.floor(v / 2) * 2, g = lay.gap ? ev(Math.round(lay.gap * w / 1080)) : 0;
+  const split = (t, k) => { const a = t - (k - 1) * g; return Array.from({length: k}, (_, i) => [ev(i * a / k) + i * g, ev((i + 1) * a / k) + i * g]); };
+  if (lay.type === 'rows') return split(h, lay.n).map(([a, b]) => ({x: 0, y: a, w, h: b - a}));
+  if (lay.type === 'cols') return split(w, lay.n).map(([a, b]) => ({x: a, y: 0, w: b - a, h}));
+  const rs = split(h, 2), cs = split(w, 2);
+  return rs.flatMap(([y0, y1]) => cs.map(([x0, x1]) => ({x: x0, y: y0, w: x1 - x0, h: y1 - y0})));
+}
+function cellShot(s, i) {
+  if (!i) { const o = {...s}; delete o.lay; delete o.cells; delete o.move; delete o.mz; delete o.tr; o.fit = 'crop'; return o; }
+  const c = s.cells[i - 1];
+  return {clip: c.clip, in: c.in || 0, cx: c.cx ?? 0.5, cy: c.cy ?? 0.5, zoom: c.zoom || 1, speed: s.speed, reverse: s.reverse, fit: 'crop'};
+}
+function cellTime(k, i, f) {
+  if (!i) return srcTime(k, f);
+  const b = bounds(), s = S.p.slots[k], cs = cellShot(s, i), c = S.byId[cs.clip], sp = speedOf(s), dur = (b[k + 1] - b[k]) / FPS, local = (f - b[k]) / FPS * sp;
+  const st = inStart(cs, c, dur), t = s.reverse ? st + dur * sp - local : st + local;
+  return clamp(t, 0, Math.max(0, c.d - 0.04));
+}
+function cellSource(k, i, f) {
+  if (!i) return slotSource(k, f);
+  const v = (cvids[k] || [])[i - 1], c = S.byId[S.p.slots[k].cells[i - 1].clip]; if (!c) return null;
+  if (v && v.ready) {
+    if (v.photo && v.el.naturalWidth) return {src: v.el, sw: v.el.naturalWidth, sh: v.el.naturalHeight};
+    if (!v.photo && v.el.readyState >= 2 && v.el.videoWidth) return {src: v.el, sw: v.el.videoWidth, sh: v.el.videoHeight};
+  }
+  const im = thumbImg(thumbAt(c, cellTime(k, i, f)));
+  return im.complete && im.naturalWidth ? {src: im, sw: im.naturalWidth, sh: im.naturalHeight} : null;
+}
+function syncCellVideos() {
+  const n = S.p.slots.length;
+  for (let k = 0; k < n; k++) {
+    const s = S.p.slots[k], want = s.lay ? s.cells.map(c => c.clip) : [], have = cvids[k] || [];
+    for (let i = 0; i < Math.max(want.length, have.length); i++) {
+      if (i >= want.length) { if (have[i]) have[i].el.removeAttribute('src'); continue; }
+      if (!have[i] || have[i].clip !== want[i]) { if (have[i]) have[i].el.removeAttribute('src'); have[i] = makeVid(want[i]); }
+    }
+    have.length = want.length; cvids[k] = have;
+  }
+  for (let k = n; k < cvids.length; k++) (cvids[k] || []).forEach(v => v && v.el.removeAttribute('src'));
+  cvids.length = n;
+}
+function cellsEach(k, fn) { (cvids[k] || []).forEach((v, j) => { if (v && v.ready && !v.photo) fn(v, j + 1); }); }
+function cellsSeek(k, f) { cellsEach(k, (v, i) => { const t = cellTime(k, i, f); if (Math.abs(v.el.currentTime - t) > 0.017) { v.el.onseeked = () => { v.el.onseeked = null; if (!S.playing) paint(S.frame); }; v.el.currentTime = t; } }); }
+function cellsStart(k, f) { const s = S.p.slots[k]; cellsEach(k, (v, i) => { v.el.currentTime = cellTime(k, i, f); v.el.playbackRate = speedOf(s); if (!s.reverse) v.el.play().catch(() => {}); }); }
+function cellsDrift(k, f) {
+  const s = S.p.slots[k];
+  cellsEach(k, (v, i) => { const t = cellTime(k, i, f);
+    if (s.reverse) { if (!v.el.seeking && Math.abs(v.el.currentTime - t) > 0.04) v.el.currentTime = t; }
+    else if (Math.abs(v.el.currentTime - t) > 0.2) v.el.currentTime = t; });
+}
+function cellsPause(k) { (cvids[k] || []).forEach(v => v && !v.photo && v.el.pause()); }
+// draw shot k at frame f: one clip, or a layout of several (m = extra zoom of the whole frame: slow zoom, transitions)
+function drawSlot(g, W, H, k, f, C, m, fo) {
+  const s = S.p.slots[k];
+  if (!s.lay) { const info = slotSource(k, f); if (info) drawShot(g, W, H, info, s, C, m, fo); return; }
+  const L = LAYC || (LAYC = document.createElement('canvas'));
+  if (L.width !== W || L.height !== H) { L.width = W; L.height = H; }
+  const lg = L.getContext('2d'); lg.fillStyle = '#000'; lg.fillRect(0, 0, W, H);
+  const fc = {grain: fo && fo.grain, seed: fo && fo.seed};
+  layCells(s.lay, FW, FH).forEach((r, i) => {
+    const x = Math.round(r.x * W / FW), y = Math.round(r.y * H / FH);
+    const w = Math.max(1, Math.round((r.x + r.w) * W / FW) - x), h = Math.max(1, Math.round((r.y + r.h) * H / FH) - y);
+    const info = cellSource(k, i, f); if (!info) return;
+    lg.save(); lg.translate(x, y); lg.beginPath(); lg.rect(0, 0, w, h); lg.clip(); drawShot(lg, w, h, info, cellShot(s, i), C, 1, fc); lg.restore();
+  });
+  if (fo && fo.vig > 0) {                       // the vignette over the whole frame (same formula as vignette_png() in studio.py)
+    lg.save(); lg.translate(W / 2, H / 2); lg.scale(W / 2, H / 2);
+    const gr = lg.createRadialGradient(0, 0, 0, 0, 0, Math.SQRT2);
+    for (let q = 0; q <= 10; q++) { const rr = q / 10, sv = clamp((rr - 0.3) / 0.7, 0, 1); gr.addColorStop(rr, `rgba(0,0,0,${clamp(fo.vig * 0.85 * sv * sv, 0, 1)})`); }
+    lg.fillStyle = gr; lg.fillRect(-1, -1, 2, 2); lg.restore();
+  }
+  if (m > 1.0005) { const w = W / m, h = H / m; g.drawImage(L, (W - w) / 2, (H - h) / 2, w, h, 0, 0, W, H); } else g.drawImage(L, 0, 0);
+}
+function defaultCell(k, j) { const src = S.p.slots[k + 1 + j] || S.p.slots[k]; return {clip: src.clip, in: src.in || 0, cx: 0.5, cy: 0.5, zoom: 1}; }
+function layoutHtml(k, s) {
+  const cur = s.lay ? s.lay.type + ':' + s.lay.n : '', sel = S.cell && S.cell.k === k ? S.cell.i : 0;
+  let h = `<div class="sec" id="laySec"><h3>Layout <span class="meta">· several clips in one frame</span></h3>
+    <div class="seg" id="laySeg" style="flex-wrap:wrap">${LAYS.map(([v, t]) => `<button data-v="${v}" aria-pressed="${cur === v}">${t}</button>`).join('')}</div>`;
+  if (s.lay) {
+    const nm = s.lay.type === 'rows' ? 'Band' : s.lay.type === 'cols' ? 'Column' : 'Box';
+    h += `<div class="row" style="margin-top:9px"><span class="lbl">Gap</span><input type="range" id="layGap" min="0" max="40" step="2" value="${s.lay.gap}"><span class="meta" id="layGapV">${s.lay.gap}px</span></div>
+      <p class="hint">Click a ${nm.toLowerCase()}, then click a clip in the library to put it there. ${nm} 1 uses this shot's own clip, start and framing (further down).</p>`;
+    for (let i = 0; i < s.lay.n; i++) {
+      const cs = cellShot(s, i), c = S.byId[cs.clip];
+      h += `<div class="laycell${sel === i ? ' on' : ''}" data-i="${i}"><div class="row" style="justify-content:space-between;flex-wrap:nowrap"><b>${nm} ${i + 1}</b>
+        <span class="meta" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:65%">${esc(c ? (c.s || c.f) : '?')}</span></div>`;
+      if (i) h += `<div class="kv" style="margin-top:6px">
+        <span class="lbl">Starts at (s)</span><input type="number" data-ci="${i}" data-ck="in" step="0.1" min="0" value="${cs.in}" style="width:84px">
+        <span class="lbl">Zoom</span><input type="range" data-ci="${i}" data-ck="zoom" min="1" max="3" step="0.01" value="${cs.zoom}">
+        <span class="lbl">Left ↔ right</span><input type="range" data-ci="${i}" data-ck="cx" min="0" max="1" step="0.001" value="${cs.cx}">
+        <span class="lbl">Up ↕ down</span><input type="range" data-ci="${i}" data-ck="cy" min="0" max="1" step="0.001" value="${cs.cy}"></div>`;
+      h += '</div>';
+    }
+  }
+  return h + '</div>';
+}
+function addLayout(k, s) {
+  if (!S.cell || S.cell.k !== k) S.cell = s.lay ? {k, i: 0} : null;
+  const first = $('#insp').children[0]; if (!first) return;
+  first.insertAdjacentHTML('afterend', layoutHtml(k, s));
+  const toShot = () => { if (slotAt(S.frame) !== k) S.frame = bounds()[k]; };
+  $('#laySeg').addEventListener('click', e => {
+    const bt = e.target.closest('button'); if (!bt) return; pushHist();
+    if (!bt.dataset.v) { delete s.lay; delete s.cells; S.cell = null; }
+    else {
+      const [type, n] = bt.dataset.v.split(':'), old = s.cells || [];
+      s.lay = {type, n: +n, gap: s.lay ? s.lay.gap : 8};
+      s.cells = Array.from({length: +n - 1}, (_, j) => old[j] || defaultCell(k, j));
+      S.cell = {k, i: 0};
+    }
+    toShot(); afterChange();
+  });
+  if (!s.lay) return;
+  let hist = false;
+  const once = () => { if (!hist) { pushHist(); hist = true; } }, done = () => { hist = false; afterChange(); };
+  const gp = $('#layGap');
+  gp.addEventListener('input', () => { once(); s.lay.gap = +gp.value; $('#layGapV').textContent = gp.value + 'px'; toShot(); paint(S.frame); });
+  gp.addEventListener('change', done);
+  document.querySelectorAll('#laySec .laycell').forEach(el => el.addEventListener('click', e => {
+    if (e.target.closest('input')) return;
+    S.cell = {k, i: +el.dataset.i}; document.querySelectorAll('#laySec .laycell').forEach(x => x.classList.toggle('on', x === el));
+    toShot(); showFrame(S.frame);
+  }));
+  document.querySelectorAll('#laySec input[data-ci]').forEach(el => {
+    const i = +el.dataset.ci, key = el.dataset.ck, cell = s.cells[i - 1];
+    if (key === 'in') {
+      el.addEventListener('change', () => { pushHist(); const c = S.byId[cell.clip], need = slotDur(k) * speedOf(s);
+        cell.in = +clamp(+el.value || 0, 0, Math.max(0, (c ? c.d : 0) - need)).toFixed(2); toShot(); afterChange(); });
+      return;
+    }
+    el.addEventListener('input', () => { once(); cell[key] = +el.value; toShot(); paint(S.frame); });
+    el.addEventListener('change', done);
+  });
 }
 
 // ------------------------------------------------------------------ timing / framing math
@@ -810,20 +953,23 @@ function paint(f) {
   if (!S.p) return;
   const k = slotAt(f), s = S.p.slots[k], W = cv.width, H = cv.height;
   ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
-  const info = slotSource(k, f);
   let C = colourOf(k);
   if (S.hoverLook && (LK.scope === 'shot' ? k === S.sel : !s.look)) C = {...C, grade: S.hoverLook, amt: C.amt || 1};   // trying a look
   const fx = S.p.fx || {}, fo = {vig: fx.vig, grain: fx.grain, seed: f % 997}, e = edgeFx(k, f);
   if (e.xf > 0) {                               // cross-fade: the previous shot's last frame underneath
-    const b = bounds(), pi = slotSource(k - 1, b[k] - 1);
-    if (pi) drawShot(ctx, W, H, pi, S.p.slots[k - 1], colourOf(k - 1), moveAt(k - 1, b[k] - 1) * edgeFx(k - 1, b[k] - 1).z, fo);
+    const b = bounds();
+    drawSlot(ctx, W, H, k - 1, b[k] - 1, colourOf(k - 1), moveAt(k - 1, b[k] - 1) * edgeFx(k - 1, b[k] - 1).z, fo);
     ctx.globalAlpha = 1 - e.xf;
   }
-  if (info) drawShot(ctx, W, H, info, s, C, moveAt(k, f) * e.z, fo);
+  drawSlot(ctx, W, H, k, f, C, moveAt(k, f) * e.z, fo);
   ctx.globalAlpha = 1;
   if (e.col && e.ca > 0) { ctx.fillStyle = `rgba(${e.col},${Math.min(1, e.ca)})`; ctx.fillRect(0, 0, W, H); }
+  if (s.lay && !S.playing && S.cell && S.cell.k === k && $('#laySec')) {   // the box you're filling (not in the export)
+    const r = layCells(s.lay, FW, FH)[S.cell.i];
+    if (r) { ctx.strokeStyle = '#23d4c4'; ctx.lineWidth = Math.max(2, W / 180); ctx.strokeRect(r.x * W / FW + 1, r.y * H / FH + 1, r.w * W / FW - 2, r.h * H / FH - 2); }
+  }
   drawTexts(f, ctx, W / VW);
-  cv.classList.toggle('fit', fitMode(s) !== 'crop');
+  cv.classList.toggle('fit', fitMode(s) !== 'crop' && !s.lay);
 }
 function showFrame(f) {
   if (!S.p) return;
@@ -838,6 +984,7 @@ function showFrame(f) {
     const t = srcTime(k, f);
     if (Math.abs(v.el.currentTime - t) > 0.017) { v.el.onseeked = () => { v.el.onseeked = null; if (!S.playing) paint(S.frame); }; v.el.currentTime = t; }
   }
+  cellsSeek(k, f);
   paint(f); updatePlayhead();
   if (S.showOrig && !S.playing && orig.readyState >= 1) { const t = f / FPS; if (Math.abs(orig.currentTime - t) > 0.02) orig.currentTime = t; }
 }
@@ -864,13 +1011,15 @@ function loop() {
   const f = clamp(Math.floor(pos), 0, S.T.total - 1), k = slotAt(f), s = S.p.slots[k], v = vids[k];
   if (k !== active) {
     if (active >= 0 && vids[active] && !vids[active].photo) vids[active].el.pause();
-    active = k;
+    if (active >= 0) cellsPause(active);
+    active = k; cellsStart(k, f);
     if (v && v.ready && !v.photo) { v.el.currentTime = srcTime(k, f); v.el.playbackRate = speedOf(s); if (!s.reverse) v.el.play().catch(() => {}); }
   } else if (v && v.ready && !v.photo) {
     const t = srcTime(k, f);
     if (s.reverse) { if (!v.el.seeking && Math.abs(v.el.currentTime - t) > 0.04) v.el.currentTime = t; }
     else if (Math.abs(v.el.currentTime - t) > 0.2) v.el.currentTime = t;
   }
+  cellsDrift(k, f);
   if (S.showOrig && Math.abs(orig.currentTime - audio.currentTime) > 0.15) orig.currentTime = audio.currentTime;
   S.frame = f; paint(f); updatePlayhead();
   raf = requestAnimationFrame(loop);
@@ -878,7 +1027,7 @@ function loop() {
 function stop() {
   if (!S.playing) return;
   S.playing = false; cancelAnimationFrame(raf);
-  audio.pause(); orig.pause(); vids.forEach(v => v && !v.photo && v.el.pause());
+  audio.pause(); orig.pause(); vids.forEach(v => v && !v.photo && v.el.pause()); cvids.forEach((a, k) => cellsPause(k));
   setPlayBtn(); showFrame(S.frame);
 }
 function toggle() { S.playing ? stop() : play(); }
@@ -1087,7 +1236,7 @@ function projectCol(p) {                          // the folder most of a reel's
   const v = {}; (p.slots || []).forEach(s => { const k = colOf(S.byId[s.clip]); v[k] = (v[k] || 0) + 1; });
   return Object.keys(v).sort((a, b) => v[b] - v[a])[0] || 'europe';
 }
-function usedSet() { return new Set(S.p.slots.map(s => s.clip)); }
+function usedSet() { return new Set(S.p.slots.flatMap(s => [s.clip, ...(s.cells || []).map(c => c.clip)])); }
 function libFiltered() {
   const dur = S.p ? slotDur(S.sel) : 0, used = usedSet();
   const words = LF.q.toLowerCase().split(/\s+/).filter(Boolean);
@@ -1157,11 +1306,18 @@ function emptyHint() {                          // why nothing shows, and the wa
 }
 function assignClip(c, inPoint, move) {
   const s = S.p.slots[S.sel]; if (!s) return;
+  if (s.lay && S.cell && S.cell.k === S.sel && S.cell.i > 0) {     // filling one box of a layout
+    pushHist();
+    const maxIn = Math.max(0, c.d - slotDur(S.sel) * speedOf(s));
+    s.cells[S.cell.i - 1] = {clip: c.id, in: +(inPoint === undefined ? maxIn / 2 : clamp(inPoint, 0, maxIn)).toFixed(2), cx: 0.5, cy: 0.5, zoom: 1};
+    if (slotAt(S.frame) !== S.sel) S.frame = bounds()[S.sel];
+    afterChange(); return;
+  }
   pushHist();
   const dur = slotDur(S.sel), maxIn = Math.max(0, c.d - dur * speedOf(S.p.slots[S.sel]));
   s.clip = c.id; s.in = +(inPoint === undefined ? maxIn / 2 : clamp(inPoint, 0, maxIn)).toFixed(2); s.cx = 0.5; s.cy = 0.5; s.zoom = 1;
   if (isPhoto(c)) { s.in = 0; s.reverse = false; s.move = move || 'none'; } else delete s.move;
-  if ($('#autoNext').checked && S.sel < S.p.slots.length - 1) { S.sel++; S.frame = bounds()[S.sel]; }
+  if ($('#autoNext').checked && !s.lay && S.sel < S.p.slots.length - 1) { S.sel++; S.frame = bounds()[S.sel]; }
   else if (slotAt(S.frame) !== S.sel) S.frame = bounds()[S.sel];
   afterChange();
 }
@@ -1296,7 +1452,7 @@ function renderInspector() {
   if (S.selText && textById(S.selText)) return renderTextInspector();
   S.selText = null;
   const k = S.sel, s = S.p.slots[k], c = S.byId[s.clip], b = bounds(), dur = slotDur(k), need = dur * speedOf(s);
-  if (isPhoto(c)) return renderPhotoInspector(k, s, c, b, dur);
+  if (isPhoto(c)) { renderPhotoInspector(k, s, c, b, dur); return addLayout(k, s); }
   const ready = proxyState[c.id] === 'ready';
   const strip = ready ? `<div class="strip" id="strip" style="background-image:url('/api/strip?id=${c.id}')">`
     : `<div class="strip" id="strip">${Array.from({length: Math.max(1, c.n)}, (_, i) => `<img src="${thumbUrl(c, i)}" alt="">`).join('')}`;
@@ -1369,6 +1525,7 @@ function renderInspector() {
   wireMotion(k, s);
   $('#splitB').addEventListener('click', split);
   $('#mergeB').addEventListener('click', mergeNext);
+  addLayout(k, s);
 }
 // the Motion section of a shot: slow zoom across the shot, and the transition into it from the shot before
 function motionHtml(k, s) {

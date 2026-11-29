@@ -1159,6 +1159,7 @@ def validate_project(p):
             s['look'] = {'grade': lk.get('grade') if lk.get('grade') in LOOK else 'natural', 'amt': amt, 'adj': clean_adj(lk.get('adj'))}
         else:
             s.pop('look', None)
+        clean_layout(s)
     p['cuts'] = cuts
     p['format'] = p.get('format') if p.get('format') in REEL_FORMATS else '9:16'
     p['fill'] = p.get('fill') if p.get('fill') in FILLS else 'crop'
@@ -2080,6 +2081,98 @@ def render_segment(s, n, lut, out, mode='crop', adj=None):
     subprocess.run(cmd, check=True, capture_output=True, cwd=LUTS)
 
 
+# ---------- several clips in one frame: a shot's "lay" (layout) + "cells" (the clips after the first)
+# lay = {type: rows | cols | grid, n: how many clips, gap: px between them on a 1080-wide reel}
+# cells = [{clip, in, cx, cy, zoom}, ...] for clips 2..n; clip 1 is the shot's own clip, start and framing.
+# Same maths as layCells() / cellShot() in studio.html.
+LAY_TYPES = {'rows': (2, 5), 'cols': (2, 3), 'grid': (4, 4)}
+
+
+def _num(v, d, lo, hi):
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return d
+
+
+def clean_layout(s):
+    L = s.get('lay')
+    if not isinstance(L, dict) or L.get('type') not in LAY_TYPES:
+        s.pop('lay', None)
+        s.pop('cells', None)
+        return
+    lo, hi = LAY_TYPES[L['type']]
+    n = int(_num(L.get('n'), lo, lo, hi))
+    gap = int(round(_num(L.get('gap'), 8, 0, 40)))
+    raw = s.get('cells') if isinstance(s.get('cells'), list) else []
+    cells = []
+    for i in range(n - 1):
+        c = raw[i] if i < len(raw) and isinstance(raw[i], dict) else {}
+        try:
+            cid = int(c.get('clip'))
+        except (TypeError, ValueError):
+            cid = None
+        if cid not in CLIPS:
+            cid = int(s['clip'])
+        cells.append({'clip': cid, 'in': round(_num(c.get('in'), 0, 0, 1e6), 2), 'cx': round(_num(c.get('cx'), 0.5, 0, 1), 4),
+                      'cy': round(_num(c.get('cy'), 0.5, 0, 1), 4), 'zoom': round(_num(c.get('zoom'), 1, 1, 4), 3)})
+    s['lay'] = {'type': L['type'], 'n': n, 'gap': gap}
+    s['cells'] = cells
+
+
+def lay_cells(lay, w, h):
+    """The rectangles (x, y, w, h) of a layout on a w x h frame, top-left first. Even numbers, for the video encoder."""
+    ev = lambda v: int(v) // 2 * 2
+    g = ev(round(lay.get('gap', 0) * w / 1080)) if lay.get('gap') else 0
+
+    def split(t, k):
+        a = t - (k - 1) * g
+        return [(ev(i * a / k) + i * g, ev((i + 1) * a / k) + i * g) for i in range(k)]
+    if lay['type'] == 'rows':
+        return [(0, a, w, b - a) for a, b in split(h, lay['n'])]
+    if lay['type'] == 'cols':
+        return [(a, 0, b - a, h) for a, b in split(w, lay['n'])]
+    return [(x0, y0, x1 - x0, y1 - y0) for y0, y1 in split(h, 2) for x0, x1 in split(w, 2)]
+
+
+def cell_shot(s, i):
+    """Clip i of a layout shot as a plain shot (i = 0 is the shot's own clip)."""
+    if not i:
+        return {k: v for k, v in s.items() if k not in ('lay', 'cells', 'move', 'mz', 'fit', 'tr')}
+    c = s['cells'][i - 1]
+    return {'clip': c['clip'], 'in': c.get('in', 0), 'cx': c.get('cx', 0.5), 'cy': c.get('cy', 0.5), 'zoom': c.get('zoom', 1),
+            'speed': s.get('speed', 1), 'reverse': s.get('reverse', False)}
+
+
+def render_layout_segment(s, n, lut, out, adj=None):
+    """A layout shot: each clip is cut at its own box size, then they are placed on a black frame."""
+    global W, H
+    FW_, FH_ = W, H
+    parts = []
+    try:
+        for i, (x, y, w, h) in enumerate(lay_cells(s['lay'], FW_, FH_)):
+            W, H = w, h
+            part = out[:-4] + f'_c{i}.mp4'
+            render_segment(cell_shot(s, i), n, lut, part, 'crop', adj)
+            parts.append((part, x, y))
+    finally:
+        W, H = FW_, FH_
+    cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'lavfi', '-i', f'color=c=black:s={W}x{H}:r={FPS}']
+    fc, prev = [], '0:v'
+    for j, (part, x, y) in enumerate(parts):
+        cmd += ['-i', part]
+        fc.append(f'[{prev}][{j + 1}:v]overlay={x}:{y}:format=yuv420:eof_action=repeat[l{j}]')
+        prev = f'l{j}'
+    cmd += ['-filter_complex', ';'.join(fc), '-map', f'[{prev}]', '-frames:v', str(n), '-an', '-c:v', 'libx264', '-crf', '12',
+            '-preset', 'veryfast', '-pix_fmt', 'yuv420p'] + COLOR_TAGS + [out]
+    subprocess.run(cmd, check=True, capture_output=True)
+    for part, _, _ in parts:
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+
+
 MOVE_AMT = 0.08                                 # default slow zoom: 8 % over the shot
 TRANSITIONS = ('fade', 'flash', 'black', 'zoom')
 TR_ZOOM = 0.35                                  # the zoom transition punches in 35 %
@@ -2125,7 +2218,7 @@ def edge_fx(p, k, i, n):
 
 def needs_post(p, k):
     s, c = p['slots'][k], CLIPS[int(p['slots'][k]['clip'])]
-    if c.get('kind') != 'photo' and s.get('move') in ('in', 'out'):
+    if (c.get('kind') != 'photo' or s.get('lay')) and s.get('move') in ('in', 'out'):
         return True
     return bool(k and s.get('tr')) or (k + 1 < len(p['slots']) and bool(p['slots'][k + 1].get('tr')))
 
@@ -2133,7 +2226,7 @@ def needs_post(p, k):
 def post_segment(p, k, seg, n, prev_last):
     """Slow zoom on a video shot, and the transitions at its two ends: frame by frame, on the finished shot."""
     s, c = p['slots'][k], CLIPS[int(p['slots'][k]['clip'])]
-    vmove = s.get('move') if c.get('kind') != 'photo' and s.get('move') in ('in', 'out') else None
+    vmove = s.get('move') if (c.get('kind') != 'photo' or s.get('lay')) and s.get('move') in ('in', 'out') else None
     amt = float(s.get('mz', MOVE_AMT))
     prev = Image.open(prev_last).convert('RGB').resize((W, H)) if prev_last and os.path.exists(prev_last) else None
     src = subprocess.Popen(['ffmpeg', '-v', 'error', '-i', seg, '-frames:v', str(n), '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'],
@@ -2328,7 +2421,10 @@ def _render_project(p, fmt, Q=QUALITIES['std']):
     listing = []
     for k, s in enumerate(p['slots']):
         seg = os.path.join(work, f'seg{k:02d}.mp4')
-        render_segment(s, b[k + 1] - b[k], look_filter(*colour_of(p, s, T)), seg, fit_mode(p, s), colour_of(p, s, T)[2])
+        if s.get('lay'):                        # several clips in one frame
+            render_layout_segment(s, b[k + 1] - b[k], look_filter(*colour_of(p, s, T)), seg, colour_of(p, s, T)[2])
+        else:
+            render_segment(s, b[k + 1] - b[k], look_filter(*colour_of(p, s, T)), seg, fit_mode(p, s), colour_of(p, s, T)[2])
         if needs_post(p, k):
             post_segment(p, k, seg, b[k + 1] - b[k], os.path.join(work, f'last{k - 1:02d}.png') if k else None)
         if k + 1 < len(p['slots']) and (p['slots'][k + 1].get('tr') or {}).get('type') == 'fade':

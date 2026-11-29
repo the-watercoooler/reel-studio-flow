@@ -50,6 +50,8 @@ otes`.
    - Swap shots, change words and colour, and use the ✦ Chat for edits.
    - 🎨 Look → 🎚 Adjust: exposure, brightness, contrast, highlights, shadows, warmth, saturation, structure,
      sharpening and more, for the whole reel or one shot.
+   - Layout (in a shot's panel): 2 to 5 clips stacked in bands, 2 or 3 side by side, or a 2×2 grid, each with its
+     own clip, start and framing.
    - Export for Instagram.
 
 ## How Claude runs
