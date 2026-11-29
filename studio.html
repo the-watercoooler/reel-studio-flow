@@ -42,6 +42,13 @@ aside{background:var(--panel);display:flex;flex-direction:column;min-height:0}
 #app.inspClosed #inspTitle{writing-mode:vertical-rl;letter-spacing:.06em}
 /* colour looks */
 #lookBtn{display:inline-flex;align-items:center;gap:6px}
+/* narrower windows: the top bar compacts (icon-only buttons, shorter labels) so Chat and Export stay on screen */
+#lookName{display:inline-block;max-width:170px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom}
+#saveState{min-width:0;flex-shrink:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header select{flex-shrink:1;min-width:64px}
+#chatBtn,#export{flex-shrink:0}
+@media (max-width:1600px){header button .tx{display:none} #lookName{max-width:100px}}
+@media (max-width:1320px){header .tx2{display:none} #lookName{max-width:64px} #saveState{max-width:64px} header select{max-width:104px}}
 #lookPop{position:fixed;z-index:60;width:600px;max-width:calc(100vw - 16px);max-height:calc(100vh - 70px);overflow:auto;background:var(--panel);border:1px solid #3a3a42;border-radius:12px;padding:12px;box-shadow:0 18px 50px rgba(0,0,0,.6)}
 #lookGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(66px,1fr));gap:8px}
 .lk{display:flex;flex-direction:column;align-items:center;gap:4px;padding:4px;background:transparent;border:2px solid transparent;border-radius:9px;min-height:0}
@@ -259,10 +266,10 @@ body.chatOn{grid-template-columns:minmax(0,1fr) 400px}
   <button id="lookBtn" title="Colour look for the whole reel">🎨 <span id="lookName">Natural</span> ▾</button>
   <select id="fmtSel" aria-label="Format" title="Shape of the reel, in the preview and the export"></select>
   <select id="fillSel" aria-label="Fill" title="How clips fill the frame (all shots; a shot can choose its own in its details)"></select>
-  <button id="undo" title="Undo (Ctrl+Z)">↶ Undo</button>
-  <button id="redo" title="Redo (Ctrl+Y)">↷ Redo</button>
-  <button id="dup" title="Make a copy of this reel to experiment with">Duplicate</button>
-  <button id="del" title="Delete this project">Delete</button>
+  <button id="undo" title="Undo (Ctrl+Z)">↶<span class="tx"> Undo</span></button>
+  <button id="redo" title="Redo (Ctrl+Y)">↷<span class="tx"> Redo</span></button>
+  <button id="dup" title="Duplicate: make a copy of this reel to experiment with">⧉<span class="tx"> Duplicate</span></button>
+  <button id="del" title="Delete this project">🗑<span class="tx"> Delete</span></button>
   <span class="spacer"></span>
   <span class="pill" id="saveState">Saved</span>
   <span class="pill" id="renderState" hidden></span>
@@ -275,7 +282,7 @@ body.chatOn{grid-template-columns:minmax(0,1fr) 400px}
   </select>
   <button class="primary" id="export">Export reel</button>
   <button id="chatBtn" aria-pressed="false" title="Claude: the steps (footage, inspiration, create) and the chat">✦ Claude</button>
-  <a href="/carousel" title="Open Carousel Studio" style="color:var(--muted);text-decoration:none;font-size:12px;padding:4px 8px;border-radius:6px;border:1px solid var(--line);white-space:nowrap">Carousels →</a>
+  <a href="/carousel" title="Open Carousel Studio" style="color:var(--muted);text-decoration:none;font-size:12px;padding:4px 8px;border-radius:6px;border:1px solid var(--line);white-space:nowrap"><span class="tx2">Carousels </span>→</a>
 </header>
 
 <div id="app">
