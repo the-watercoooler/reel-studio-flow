@@ -65,6 +65,49 @@ def beats(env, lag):
     return np.array(sorted(set(round(x, 2) for x in out))) * HOP / SR
 
 
+def refine(a, bt, lo, hi):
+    """Put each beat between lo and hi seconds exactly on its hit. beats() labels a beat by the START of its 93 ms
+    analysis window, which put cuts 1-3 frames early. Here a finer onset curve (6 ms steps, 46 ms window, labelled
+    by the window's centre) is searched within 70 ms of each beat's own window centre, and the strongest hit wins."""
+    n, hop = 1024, 128
+    s0 = max(0, int(lo * SR))
+    seg = a[s0:int(hi * SR)]
+    if len(seg) < 4 * n:
+        return bt
+    frames = np.lib.stride_tricks.sliding_window_view(seg, n)[::hop] * np.hanning(n).astype(np.float32)
+    fq = np.fft.rfftfreq(n, 1 / SR)
+    mag = np.log1p(10 * np.abs(np.fft.rfft(frames, axis=1)[:, (fq >= 40) & (fq <= 4000)]))   # kick + snare, not hi-hats
+    flux = np.concatenate([[0], np.maximum(0, np.diff(mag, axis=0)).sum(axis=1)])
+    tf = (s0 + np.arange(len(flux)) * hop + n / 2) / SR
+    out, inside = [], []
+    for b in bt:
+        c = b + 2048 / 2 / SR                               # the coarse beat's own window centre
+        if lo + 0.1 <= c <= hi - 0.1:
+            m = (tf >= c - 0.07) & (tf <= c + 0.07)
+            if m.any():
+                b = float(tf[m][np.argmax(flux[m])])
+                inside.append(len(out))
+        out.append(b)
+    out = np.array(out, dtype=float)
+    # keep the pulse steady: a beat more than 30 ms off the line through its neighbours (an early pickup note,
+    # a fill) goes back onto that line. Live music that drifts slowly still follows, beat by beat.
+    fixed = out.copy()
+    for i in inside:
+        nb = [j for j in inside if abs(j - i) <= 4]
+        if len(nb) < 5:
+            continue
+        x, y = np.array(nb, float), out[nb]
+        for _ in range(2):
+            p = np.polyfit(x, y, 1)
+            keep = np.abs(y - np.polyval(p, x)) <= 0.04
+            if keep.sum() >= 4:
+                x, y = x[keep], y[keep]
+        p = np.polyfit(x, y, 1)
+        if abs(out[i] - np.polyval(p, i)) > 0.03:
+            fixed[i] = float(np.polyval(p, i))
+    return np.array(sorted(set(round(x, 3) for x in fixed)))
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('song'); p.add_argument('--key', required=True); p.add_argument('--title', required=True)
@@ -91,6 +134,7 @@ def main():
             start = 0.0
         else:
             start = (lo + int(np.argmax(means[lo:hi]))) / fps
+    bt = refine(a, bt, start - 1.0, start + L + 1.0)         # exact beat times in (and around) the section
     cand = bt[(bt >= start - 0.3) & (bt <= start + 1.5)]
     if len(cand):
         start = float(cand[0])
