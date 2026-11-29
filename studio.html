@@ -357,6 +357,9 @@ body.chatOn{grid-template-columns:minmax(0,1fr) 400px}
       <button id="nextF" title="Next frame (→)">▶</button>
       <button id="nextCut" title="Next cut (Shift+→)">⏭</button>
       <span id="time">0:00.00 / 0:00.00</span>
+      <select id="avSync" title="Sound sync: the preview waits for your speakers' delay so cuts and beats line up. Pick Bluetooth if you use wireless headphones. Exports are not affected." style="min-height:26px;font-size:12px;padding:2px 6px">
+        <option value="0">🔈 Sync: auto</option><option value="50">🔈 +50 ms</option><option value="100">🔈 +100 ms</option>
+        <option value="150">🎧 Bluetooth +150 ms</option><option value="200">🎧 +200 ms</option><option value="250">🎧 +250 ms</option></select>
     </div>
   </section>
 
@@ -998,13 +1001,28 @@ function showFrame(f) {
 
 // ------------------------------------------------------------------ playback
 let raf = 0, active = -1;
+// ---------- sound sync in the preview. The audio element's clock runs ahead of what you hear by the sound output's
+// delay (about 20-40 ms on speakers, 150-250 ms on Bluetooth), so each frame is shown when its sound is heard.
+let AV_MEASURED = 0, avMeasuring = false;
+function measureAv() {
+  if (avMeasuring) return; avMeasuring = true;
+  try {
+    const ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac.resume().then(() => setTimeout(() => { AV_MEASURED = clamp((ac.outputLatency || 0) + (ac.baseLatency || 0), 0, 0.4); ac.close(); }, 250)).catch(() => {});
+  } catch (e) {}
+}
+function avExtra() { let v = 0; try { v = +localStorage.getItem('rs-avsync') || 0; } catch (e) {} return clamp(v, 0, 400) / 1000; }
+function avDelay() { return AV_MEASURED + avExtra(); }
 function play() {
   if (S.playing || !S.p) return;
+  measureAv();
   if (S.frame >= S.T.total - 1) S.frame = 0;
   pv.pause();
   S.playing = true; setPlayBtn();
   const b = bounds(), k0 = slotAt(S.frame);
   S.p.slots.forEach((s, k) => { const v = vids[k]; if (v && v.ready && !v.photo && k !== k0) { v.el.pause(); v.el.currentTime = srcTime(k, b[k]); } });
+  S.p.slots.forEach((s, k) => { if (k !== k0) cellsEach(k, (x, i) => { x.el.pause(); x.el.currentTime = cellTime(k, i, b[k]); }); });   // layouts: ready at their cut
+  S.playFrom = S.frame;
   active = -1;
   audio.currentTime = S.frame / FPS;
   audio.play().catch(() => {});
@@ -1013,7 +1031,7 @@ function play() {
 }
 function loop() {
   if (!S.playing) return;
-  const pos = audio.currentTime * FPS;
+  const pos = Math.max(S.playFrom || 0, (audio.currentTime - avDelay()) * FPS);   // the frame you're hearing now
   if (audio.ended || pos >= S.T.total - 0.5) { stop(); S.frame = S.T.total - 1; showFrame(S.frame); return; }
   const f = clamp(Math.floor(pos), 0, S.T.total - 1), k = slotAt(f), s = S.p.slots[k], v = vids[k];
   if (k !== active) {
@@ -2599,6 +2617,9 @@ async function chatSend() {
   if (edited) toast('Claude changed the reel. Undo (Ctrl+Z) takes it back.');
 }
 $('#chatBtn').addEventListener('click', () => setChat(!document.body.classList.contains('chatOn')));
+{ const el = $('#avSync'); let v = '0'; try { v = localStorage.getItem('rs-avsync') || '0'; } catch (e) {}
+  el.value = [...el.options].some(o => o.value === v) ? v : '0';
+  el.addEventListener('change', () => { try { localStorage.setItem('rs-avsync', el.value); } catch (e) {} el.blur(); }); }
 $('#chatClose').addEventListener('click', () => setChat(false));
 $('#chatNew').addEventListener('click', () => { if (CH.busy) return; CH.session = null; CH.msgs = []; chatSave(); chatRender(); });
 $('#chatSend').addEventListener('click', chatSend);
