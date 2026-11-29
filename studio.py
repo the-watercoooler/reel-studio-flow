@@ -802,7 +802,33 @@ def look_key(p, T=None):
 # Manual grading sliders (the "Adjust" tab). Stored as the slider values; turned into look parameters here
 # and by adjParams() in studio.html with the same maths.
 ADJ_KEYS = {'exp': (-1.5, 1.5), 'con': (-0.6, 0.6), 'hl': (-1, 1), 'sd': (-1, 1), 'sat': (-1, 1), 'vib': (-1, 1),
-            'temp': (-1, 1), 'tint': (-1, 1), 'fade': (0, 0.25), 'sth': (0, 360), 'sta': (0, 1), 'hih': (0, 360), 'hia': (0, 1)}
+            'temp': (-1, 1), 'tint': (-1, 1), 'fade': (0, 0.25), 'sth': (0, 360), 'sta': (0, 1), 'hih': (0, 360), 'hia': (0, 1),
+            'bri': (-1, 1), 'str': (-1, 1), 'shp': (0, 1)}
+# bri = brightness (midtones, through gam). str = structure (texture: local contrast over about 1 % of the frame;
+# below 0 it smooths), shp = sharpening (fine edges). Structure and sharpening look at neighbouring pixels, so they
+# are not part of the colour LUT: detail_filter() adds them to the export, the WebGL shader to the preview.
+DETAIL_KEYS = ('str', 'shp')
+STRUCT_SIGMA, STRUCT_K = 0.012, 0.9          # blur size (share of the frame width) and strength at structure = 1
+SHARP_SIGMA, SHARP_K = 1.0 / 1080, 1.6       # same for sharpening = 1 (one pixel of a 1080-wide reel)
+STRUCT_SOFT = 0.4                             # below 0, structure only softens: -100 is 40 % of the way to the blur
+
+
+def detail_filter(adj, rgb=False):
+    """ffmpeg filters for structure and sharpening at the export size, or ''. Video: on the brightness (Y) only;
+    rgb=True (photos, which arrive as RGB): on all three colours."""
+    adj = clean_adj(adj)
+    out = ''
+    for n, (key, sig, k) in enumerate((('str', STRUCT_SIGMA, STRUCT_K), ('shp', SHARP_SIGMA, SHARP_K))):
+        v = adj.get(key, 0)
+        if not v:
+            continue
+        sigma = max(0.6, sig * W)
+        K = round(v * k * (1 if v > 0 else STRUCT_SOFT), 4)
+        ex = f"clip(A+{K}*(A-B),0,255)" if K >= 0 else f"clip(A-{-K}*(A-B),0,255)"
+        blend = f"all_expr='{ex}'" if rgb else f"c0_expr='{ex}':c1_expr=A:c2_expr=A"
+        out += (f",{'format=gbrp' if rgb else 'format=yuv420p'},split[dt{n}a][dt{n}b];[dt{n}b]gblur=sigma={sigma:.2f}"
+                f"{'' if rgb else ':planes=1'}[dt{n}c];[dt{n}a][dt{n}c]blend={blend}")
+    return out
 
 
 def hue_rgb(h):
@@ -835,8 +861,8 @@ def clean_adj(a):
 def adj_params(a):
     a = a or {}
     g = lambda k: float(a.get(k, 0) or 0)
-    return {'exp': g('exp'), 'con': 1 + g('con'), 'hl': g('hl'), 'sd': g('sd'), 'sat': 1 + g('sat'), 'vib': g('vib'),
-            'temp': g('temp'), 'tint': g('tint'), 'fade': g('fade'),
+    return {'exp': g('exp'), 'gam': 2.0 ** (0.7 * g('bri')), 'con': 1 + g('con'), 'hl': g('hl'), 'sd': g('sd'), 'sat': 1 + g('sat'),
+            'vib': g('vib'), 'temp': g('temp'), 'tint': g('tint'), 'fade': g('fade'),
             'sh': split_rgb(g('sth'), g('sta')), 'hi': split_rgb(g('hih'), g('hia'))}
 
 
@@ -854,7 +880,7 @@ def look_filter(key, amt, adj=None):
     amt = round(max(0.0, min(1.0, float(amt))), 2)
     if key not in LOOK:
         key = 'natural'
-    adj = clean_adj(adj)
+    adj = {k: v for k, v in clean_adj(adj).items() if k not in DETAIL_KEYS}     # structure / sharpening: detail_filter()
     if (key == 'none' or amt <= 0) and not adj:
         return None
     P, A = LOOK[key]['p'], adj_params(adj) if adj else None
@@ -2037,14 +2063,14 @@ def frame_filter(s, c, mode='crop'):
     return pre + f'crop={w}:{h}:{x}:{y},scale={W}:{H}:flags=lanczos'
 
 
-def render_segment(s, n, lut, out, mode='crop'):
+def render_segment(s, n, lut, out, mode='crop', adj=None):
     c = CLIPS[int(s['clip'])]
     if c.get('kind') == 'photo':
-        return render_photo_segment(s, c, n, lut, out, mode)
+        return render_photo_segment(s, c, n, lut, out, mode, adj)
     sp = speed_of(s)
     need = n / FPS * sp                         # seconds of the clip this shot uses (0.5 = slow motion)
     start = max(0.0, min(float(s.get('in', 0)), max(0.0, c['d'] - need)))
-    vf = ('' if sp == 1 else f'setpts=PTS/{sp},') + f"fps={FPS},{frame_filter(s, c, mode)},setsar=1{look_chain(lut)}"
+    vf = ('' if sp == 1 else f'setpts=PTS/{sp},') + f"fps={FPS},{frame_filter(s, c, mode)},setsar=1{detail_filter(adj)}{look_chain(lut)}"
     cmd = ['ffmpeg', '-v', 'error', '-y', '-ss', f'{start:.3f}']
     if s.get('reverse'):
         cmd += ['-t', f'{need + 0.05:.3f}', '-i', src_path(c['id']), '-vf', vf + ',reverse,tpad=stop_mode=clone:stop_duration=30']
@@ -2204,9 +2230,10 @@ def photo_frames(im, s, n, mode='crop'):
         yield im.resize((W, H), Image.BICUBIC, box=crop_box(im.width, im.height, s, z0 * move_zoom(move, i, n, float(s.get('mz', MOVE_AMT))))).tobytes()
 
 
-def render_photo_segment(s, c, n, lut, out, mode='crop'):
+def render_photo_segment(s, c, n, lut, out, mode='crop', adj=None):
     im = open_photo(c['id'])
-    vf = (lut + ',' if lut else '') + 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'
+    det = detail_filter(adj, rgb=True)
+    vf = (det[1:] + ',' if det else '') + (lut + ',' if lut else '') + 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p'
     cmd = ['ffmpeg', '-v', 'error', '-y', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-s', f'{W}x{H}', '-framerate', str(FPS), '-i', '-',
            '-vf', vf, '-frames:v', str(n), '-an', '-c:v', 'libx264', '-crf', '12', '-preset', 'veryfast', '-pix_fmt', 'yuv420p'] + COLOR_TAGS + [out]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, cwd=LUTS)
@@ -2301,7 +2328,7 @@ def _render_project(p, fmt, Q=QUALITIES['std']):
     listing = []
     for k, s in enumerate(p['slots']):
         seg = os.path.join(work, f'seg{k:02d}.mp4')
-        render_segment(s, b[k + 1] - b[k], look_filter(*colour_of(p, s, T)), seg, fit_mode(p, s))
+        render_segment(s, b[k + 1] - b[k], look_filter(*colour_of(p, s, T)), seg, fit_mode(p, s), colour_of(p, s, T)[2])
         if needs_post(p, k):
             post_segment(p, k, seg, b[k + 1] - b[k], os.path.join(work, f'last{k - 1:02d}.png') if k else None)
         if k + 1 < len(p['slots']) and (p['slots'][k + 1].get('tr') or {}).get('type') == 'fade':

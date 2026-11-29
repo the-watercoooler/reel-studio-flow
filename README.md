@@ -48,6 +48,8 @@ otes`.
    built-in 15-second beat. Creating uses Claude Opus 5.5 at medium effort.
 4. **Edit & export**: the reel opens in the middle of the same screen.
    - Swap shots, change words and colour, and use the ✦ Chat for edits.
+   - 🎨 Look → 🎚 Adjust: exposure, brightness, contrast, highlights, shadows, warmth, saturation, structure,
+     sharpening and more, for the whole reel or one shot.
    - Export for Instagram.
 
 ## How Claude runs

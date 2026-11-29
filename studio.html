@@ -597,6 +597,7 @@ precision highp float;
 uniform sampler2D uTex; in vec2 vUv; out vec4 o;
 // p = exp, gam, temp, tint, con, sat, vib, mono, fade, hl, sd, sh.rgb, hi.rgb, amount  (uA = the look, uB = the sliders)
 uniform float uA[18], uB[18]; uniform vec2 uCanvas; uniform float uVig, uGrain, uSeed, uLod, uDim; uniform int uRot;
+uniform vec3 uDet; uniform vec2 uTx;     // structure, sharpening, structure blur level; one pixel's step for sharpening
 const vec3 LW = vec3(0.2126, 0.7152, 0.0722);
 vec3 grade(vec3 c0, float p[18]) {
   vec3 c = c0 * exp2(p[0]);
@@ -617,6 +618,14 @@ void main() {
   vec2 uv = vUv;                        // vUv is in the turned picture; uRot = quarter turns clockwise (same as transpose in studio.py)
   if (uRot == 1) uv = vec2(vUv.y, 1.0 - vUv.x); else if (uRot == 2) uv = 1.0 - vUv; else if (uRot == 3) uv = vec2(1.0 - vUv.y, vUv.x);
   vec3 t0 = uLod > 0.0 ? textureLod(uTex, uv, uLod).rgb : texture(uTex, uv).rgb;   // uLod: very soft copy for the blurred fill
+  if (uLod == 0.0 && uDet.x != 0.0) {   // structure: same idea as detail_filter() in studio.py (A + K * (A - blur))
+    vec3 b = textureLod(uTex, uv, uDet.z).rgb; t0 = clamp(t0 + uDet.x * dot(t0 - b, LW), 0.0, 1.0);
+  }
+  if (uLod == 0.0 && uDet.y != 0.0) {   // sharpening
+    vec3 b = 0.25 * (texture(uTex, uv + vec2(uTx.x, 0.0)).rgb + texture(uTex, uv - vec2(uTx.x, 0.0)).rgb +
+                     texture(uTex, uv + vec2(0.0, uTx.y)).rgb + texture(uTex, uv - vec2(0.0, uTx.y)).rgb);
+    t0 = clamp(t0 + uDet.y * dot(t0 - b, LW), 0.0, 1.0);
+  }
   vec3 c = grade(grade(t0, uA), uB) * uDim;
   if (uVig > 0.0) {                     // same formula as vignette_png() in studio.py
     vec2 q = (gl_FragCoord.xy / uCanvas - 0.5) * 2.0;
@@ -636,23 +645,25 @@ void main() {
   const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-  const U = {}; for (const n of ['uRect', 'uA', 'uB', 'uCanvas', 'uVig', 'uGrain', 'uSeed', 'uLod', 'uDim', 'uRot']) U[n] = gl.getUniformLocation(prog, n);
+  const U = {}; for (const n of ['uRect', 'uA', 'uB', 'uCanvas', 'uVig', 'uGrain', 'uSeed', 'uLod', 'uDim', 'uRot', 'uDet', 'uTx']) U[n] = gl.getUniformLocation(prog, n);
   return {canvas: c, gl, U, src: null};
 }
 let GL = null, GLT = null;
 try { GL = makeGL(540, 960); GLT = makeGL(116, 206); } catch (e) { console.warn('No WebGL colour preview', e); GL = GLT = null; }
 // ---------- the "Adjust" sliders: same maths as adj_params() / split_rgb() in studio.py
-const ADJ = [['exp', 'Exposure', -1.5, 1.5, 0.01, 'Light'], ['con', 'Contrast', -0.6, 0.6, 0.01, 'Light'], ['hl', 'Highlights', -1, 1, 0.01, 'Light'],
+const ADJ = [['exp', 'Exposure', -1.5, 1.5, 0.01, 'Light'], ['bri', 'Brightness', -1, 1, 0.01, 'Light'], ['con', 'Contrast', -0.6, 0.6, 0.01, 'Light'], ['hl', 'Highlights', -1, 1, 0.01, 'Light'],
   ['sd', 'Shadows', -1, 1, 0.01, 'Light'], ['fade', 'Fade (film)', 0, 0.25, 0.005, 'Light'],
   ['temp', 'Temperature', -1, 1, 0.01, 'Colour'], ['tint', 'Tint', -1, 1, 0.01, 'Colour'], ['sat', 'Saturation', -1, 1, 0.01, 'Colour'], ['vib', 'Vibrance', -1, 1, 0.01, 'Colour'],
   ['sth', 'Shadows colour', 0, 360, 1, 'Split toning'], ['sta', 'Shadows amount', 0, 1, 0.01, 'Split toning'],
-  ['hih', 'Highlights colour', 0, 360, 1, 'Split toning'], ['hia', 'Highlights amount', 0, 1, 0.01, 'Split toning']];
+  ['hih', 'Highlights colour', 0, 360, 1, 'Split toning'], ['hia', 'Highlights amount', 0, 1, 0.01, 'Split toning'],
+  ['str', 'Structure', -1, 1, 0.01, 'Details'], ['shp', 'Sharpening', 0, 1, 0.01, 'Details']];
+const STRUCT_SIGMA = 0.012, STRUCT_K = 0.9, STRUCT_SOFT = 0.4, SHARP_K = 1.6;   // same as detail_filter() in studio.py
 const FX = [['vig', 'Vignette'], ['grain', 'Film grain']];
 function hueRgb(h) { const ch = n => { const k = (n + h / 60) % 6; return 1 - Math.max(0, Math.min(k, 4 - k, 1)); }; return [ch(5), ch(3), ch(1)]; }
 function splitRgb(h, a) { const c = hueRgb(h), m = (c[0] + c[1] + c[2]) / 3; return c.map(v => (v - m) * a * 0.16); }
 function hasAdj(a) { return !!a && Object.values(a).some(v => +v); }
 function adjParams(a) { const g = k => +(a && a[k]) || 0;
-  return {exp: g('exp'), con: 1 + g('con'), hl: g('hl'), sd: g('sd'), sat: 1 + g('sat'), vib: g('vib'), temp: g('temp'), tint: g('tint'), fade: g('fade'),
+  return {exp: g('exp'), gam: Math.pow(2, 0.7 * g('bri')), con: 1 + g('con'), hl: g('hl'), sd: g('sd'), sat: 1 + g('sat'), vib: g('vib'), temp: g('temp'), tint: g('tint'), fade: g('fade'),
     sh: splitRgb(g('sth'), g('sta')), hi: splitRgb(g('hih'), g('hia'))}; }
 function packLook(P, amt) { const v = (k, d) => P[k] ?? d, sh = v('sh', [0, 0, 0]), hi = v('hi', [0, 0, 0]);
   return new Float32Array([v('exp', 0), v('gam', 1), v('temp', 0), v('tint', 0), v('con', 1), v('sat', 1), v('vib', 0), v('mono', 0), v('fade', 0), v('hl', 0), v('sd', 0), sh[0], sh[1], sh[2], hi[0], hi[1], hi[2], amt]); }
@@ -670,7 +681,14 @@ function glDraw(G, src, sw, sh, s, C, move, fx) {
   gl.uniform1f(G.U.uVig, fx?.vig || 0); gl.uniform1f(G.U.uGrain, fx?.grain || 0); gl.uniform1f(G.U.uSeed, fx?.seed || 0);
   gl.uniform1i(G.U.uRot, rotOf(s) / 90); gl.uniform1f(G.U.uLod, 0); gl.uniform1f(G.U.uDim, 1);
   const rectOf = r => gl.uniform4f(G.U.uRect, r.x / rw, r.y / rh, (r.x + r.w) / rw, (r.y + r.h) / rh);
-  if (mode === 'crop') { rectOf(cropRect(rw, rh, s, (s.zoom || 1) * move, fa)); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); return; }
+  const det = (across, wide) => {               // across = picture pixels across the frame, wide = canvas pixels across it
+    const st = +(C.adj && C.adj.str) || 0, sp = +(C.adj && C.adj.shp) || 0;
+    gl.uniform3f(G.U.uDet, st * STRUCT_K * (st > 0 ? 1 : STRUCT_SOFT), sp * SHARP_K, Math.max(0, Math.log2(Math.max(1e-3, STRUCT_SIGMA * across / 0.35))));
+    const t = Math.max(across / 1080, across / Math.max(1, wide));          // at least one canvas pixel, so you can see it
+    gl.uniform2f(G.U.uTx, t / sw, t / sh);
+  };
+  gl.uniform3f(G.U.uDet, 0, 0, 0);
+  if (mode === 'crop') { const r = cropRect(rw, rh, s, (s.zoom || 1) * move, fa); det(r.w, W); rectOf(r); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); return; }
   if (mode === 'blur') {                        // a soft, slightly darker copy covering the frame (same idea as frame_filter in studio.py)
     rectOf(cropRect(rw, rh, {}, 1, fa));
     gl.uniform1f(G.U.uLod, Math.max(1, Math.log2(Math.max(sw, sh) / 22))); gl.uniform1f(G.U.uDim, 0.86);
@@ -678,6 +696,7 @@ function glDraw(G, src, sw, sh, s, C, move, fx) {
     gl.uniform1f(G.U.uLod, 0); gl.uniform1f(G.U.uDim, 1);
   }
   const sc = Math.min(W / rw, H / rh) * move, dw = rw * sc, dh = rh * sc;   // the whole clip, centred
+  det(rw * W / dw, W);
   gl.viewport(Math.round((W - dw) / 2), Math.round((H - dh) / 2), Math.round(dw), Math.round(dh)); gl.uniform4f(G.U.uRect, 0, 0, 1, 1);
   gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 }
